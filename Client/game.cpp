@@ -1,59 +1,45 @@
-﻿#include "game.h"
-#include <iostream>
-#include <string>
-#include "raylib.h"
+#include "game.h"
 #include "draw.h"
+#include "raylib.h"
 
-using namespace std;
+// Global game state — written by network thread, read by game/draw threads
+PongGameState gameState;
 
-gameCalculator GameCalculator;
-
-void gameCalculator::calculatePosition(float A) {
-    velocity = velocity + A * GetFrameTime();  // v = u + at
-    y = y + (int)(velocity * GetFrameTime());  // s = s0 + vt
-}
-
-int gameCalculator::getY() {
-    return this->y;
-}
-
-int game(void)
-{
-    const int screenWidth = 800;
-    const int screenHeight = 450;
-
-    float A = 0; 
-	float dt = 0;
-	float acceleration;
-
+int game() {
+    SetTraceLogLevel(LOG_NONE);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-    InitWindow(screenWidth, screenHeight, "raylib [core] example - basic window");
+    InitWindow(ARENA_W, ARENA_H, "PONG — Online Multiplayer");
+    SetTargetFPS(60);
 
-    SetTargetFPS(60);               
-	
-    // Main game loop
-    while (!WindowShouldClose())    
-    {
-		dt = GetFrameTime();
+    while (!WindowShouldClose()) {
+        float dt = GetFrameTime();
 
-        if (IsKeyPressed(KEY_ESCAPE)) {
-            break;  
-		}
-        if (IsKeyPressed(KEY_F11)) {
-            ToggleFullscreen();  
-		}
-        if (IsKeyPressed(KEY_W)) {
-			GameCalculator.calculatePosition(1.0f);
+        // ── Input (only when playing) ──────────────────────────────────────
+        if (gameState.state == STATE_PLAYING) {
+
+            if (IsKeyDown(KEY_W) || IsKeyDown(KEY_UP))
+                gameState.myPaddleY -= PADDLE_SPEED * dt;
+
+            if (IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN))
+                gameState.myPaddleY += PADDLE_SPEED * dt;
+
+            // Clamp to arena bounds (leave a small margin)
+            const float topBound    = 10.0f;
+            const float bottomBound = (float)(ARENA_H - 10 - PADDLE_H);
+            if (gameState.myPaddleY < topBound)    gameState.myPaddleY = topBound;
+            if (gameState.myPaddleY > bottomBound) gameState.myPaddleY = bottomBound;
         }
-        // Update
-        
-        // TODO: Update your variables here
 
+        // ── Toggle fullscreen ──────────────────────────────────────────────
+        if (IsKeyPressed(KEY_F11)) ToggleFullscreen();
+        if (IsKeyPressed(KEY_ESCAPE)) break;
+
+        // ── Render ────────────────────────────────────────────────────────
         BeginDrawing();
-        drawBackground(dt , A);
+        drawGame();
         EndDrawing();
     }
-    CloseWindow();
 
+    CloseWindow();
     return 0;
 }

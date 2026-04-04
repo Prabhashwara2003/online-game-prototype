@@ -9,10 +9,10 @@ struct playerInfo {
     string name;
     sockaddr_in address;
     bool isConnected;
-	int matchId;  
+    int matchId;
+    float paddleY;   // latest received paddle Y from client
 
-    // Constructor to initialize all members
-    playerInfo() : id(0), name(""), isConnected(false), matchId(0) {
+    playerInfo() : id(0), name(""), isConnected(false), matchId(0), paddleY(260.0f) {
         memset(&address, 0, sizeof(address));
     }
 };

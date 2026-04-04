@@ -1,179 +1,164 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #define NOGDI
 #pragma comment(lib, "ws2_32.lib")
 
 #include <WinSock2.h>
-#include <iostream>
 #include <ws2tcpip.h>
 #include <tchar.h>
+#include <iostream>
 #include <string>
-#include <conio.h>
+#include <thread>
+#include <cstdio>
 #include "game.h"
 #include "draw.h"
-#include <thread>
 
 using namespace std;
 
-// Global variables
-SOCKET clientSocket;
-int myPlayerId = -1;
+// ── Network globals ───────────────────────────────────────────────────────────
+SOCKET      clientSocket;
+int         myPlayerId = -1;
 sockaddr_in serverAddress;
 
-// Packet types
+// ── Packet protocol (must match server) ──────────────────────────────────────
 enum packetType {
-    HELLO = 0,
-    WELCOME = 1,
-    GAME_DATA = 2,
-    DISCONNECT = 3,
-    POSITION = 4,
-	OPP_POSITION = 5
+    HELLO        = 0,
+    WELCOME      = 1,
+    GAME_DATA    = 2,
+    DISCONNECT   = 3,
+    POSITION     = 4,
+    OPP_POSITION = 5,
+    BALL_UPDATE  = 6,
+    SCORE_UPDATE = 7,
+    GAME_START   = 8
 };
 
-// Packet structure
 struct packet {
     packetType type;
-    int playerId;
-    char message[100];
-	int x;  
-	int y;  
+    int        playerId;
+    char       message[100];
+    float      x;
+    float      y;
+    float      vx;
+    float      vy;
 };
 
-// Send packet to server
-void sendPacket(packet& p) {
+// ── Send helpers ──────────────────────────────────────────────────────────────
+static void sendPacket(const packet& p) {
     sendto(clientSocket, (const char*)&p, sizeof(p), 0,
-        (const sockaddr*)&serverAddress, sizeof(serverAddress));
+           (const sockaddr*)&serverAddress, sizeof(serverAddress));
 }
 
-void sendPosition(int x, int y) {
-    packet p;
-    p.type = POSITION;
-    p.playerId = myPlayerId;
-    p.x = 50;
-    p.y = 50;
-    sendPacket(p);
-}
+// ── Network receive thread ────────────────────────────────────────────────────
+void networkThread() {
+    while (true) {
+        packet      p;
+        sockaddr_in from;
+        int         fromLen = sizeof(from);
 
-// Check for incoming packets (non-blocking)
-void checkForPackets() {
-    while (true)
-    {
-        packet p;
-        sockaddr_in fromAddress;
-        int fromAddressSize = sizeof(fromAddress);
+        int bytes = recvfrom(clientSocket, (char*)&p, sizeof(p), 0,
+                             (struct sockaddr*)&from, &fromLen);
+        if (bytes <= 0) continue;
 
-        int bytesReceived = recvfrom(clientSocket, (char*)&p, sizeof(p), 0,
-            (struct sockaddr*)&fromAddress, &fromAddressSize);
+        switch (p.type) {
 
-        if (bytesReceived > 0) {
-            switch (p.type) {
-            case WELCOME:
-                myPlayerId = p.playerId;
-                cout << "\n[SERVER] " << p.message << "\n";
-                cout << "[INFO] You are Player " << myPlayerId << "\n";
-                break;
+        case WELCOME:
+            myPlayerId = p.playerId;
+            gameState.state = STATE_WAITING;
+            cout << "[SERVER] " << p.message << "  (You are Player " << myPlayerId << ")\n";
+            break;
 
-            case GAME_DATA:
-                cout << "\n[Player " << p.playerId << "] " << p.message << "\n> ";
-                break;
+        case GAME_START:
+            gameState.myPlayerNumber = p.playerId; // 1 or 2 (our side)
+            gameState.state          = STATE_PLAYING;
+            cout << "[INFO] Game started! You are Player " << p.playerId << "\n";
+            break;
 
-            case POSITION:
-                updatePosition(p.x, p.y);
-                break;
+        case OPP_POSITION:
+            gameState.oppPaddleY = p.y;
+            break;
 
-            case OPP_POSITION:
-                updateOpponnentPosition(p.x, p.y);
-				break;
-            }
+        case BALL_UPDATE:
+            gameState.ballX = p.x;
+            gameState.ballY = p.y;
+            break;
+
+        case SCORE_UPDATE: {
+            int s1 = 0, s2 = 0;
+            sscanf_s(p.message, "%d:%d", &s1, &s2);
+            gameState.score1 = s1;
+            gameState.score2 = s2;
+            break;
+        }
+
+        default: break;
         }
     }
 }
 
-int main() {
-    WSADATA wsaData;
-    WORD wVersionRequested = MAKEWORD(2, 2);
-
-    cout << "=== MULTIPLAYER GAME CLIENT ===\n\n";
-
-    // Initialize Winsock
-    if (WSAStartup(wVersionRequested, &wsaData) != 0) {
-        cout << "[ERROR] Winsock initialization failed\n";
-        return 0;
+// ── Position send loop (~60 Hz) ───────────────────────────────────────────────
+void sendLoop() {
+    while (true) {
+        if (myPlayerId != -1 && gameState.state == STATE_PLAYING) {
+            packet p = {};
+            p.type     = POSITION;
+            p.playerId = myPlayerId;
+            p.y        = gameState.myPaddleY;
+            sendPacket(p);
+        }
+        Sleep(16);
     }
-    cout << "[OK] Winsock initialized\n";
+}
 
-    // Create socket
+// ── Main ──────────────────────────────────────────────────────────────────────
+int main() {
+    cout << "=== PONG CLIENT ===\n\n";
+
+    // Winsock init
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        cout << "[ERROR] WSAStartup failed\n"; return 1;
+    }
+
+    // Create UDP socket
     clientSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (clientSocket == INVALID_SOCKET) {
-        cout << "[ERROR] Socket creation failed\n";
-        WSACleanup();
-        return 0;
+        cout << "[ERROR] socket() failed\n"; WSACleanup(); return 1;
     }
-    cout << "[OK] Socket created\n";
 
-    // Set non-blocking mode
-    u_long mode = 1;
-    ioctlsocket(clientSocket, FIONBIO, &mode);
+    // Non-blocking so recvfrom doesn't stall the network thread on empty queue
+    u_long nb = 1;
+    ioctlsocket(clientSocket, FIONBIO, &nb);
 
-    // Setup server address
+    // Server address
     serverAddress.sin_family = AF_INET;
     InetPton(AF_INET, _T("127.0.0.1"), &serverAddress.sin_addr.s_addr);
     serverAddress.sin_port = htons(5051);
 
-    // Connect to server
-    cout << "[INFO] Connecting to server...\n";
-    packet helloPacket;
-    helloPacket.type = HELLO;
-    helloPacket.playerId = 0;
-    strcpy_s(helloPacket.message, "Hello Server!");
-    sendPacket(helloPacket);
+    // Send HELLO
+    packet hello = {};
+    hello.type = HELLO;
+    strcpy_s(hello.message, "Hello!");
+    sendPacket(hello);
+    cout << "[INFO] HELLO sent — waiting for server...\n";
 
-    cout << "[INFO] Waiting for response...\n\n";
-    
+    // Start background threads
+    thread(networkThread).detach();
+    thread(sendLoop).detach();
 
-    // Main loop
-    cout << "Commands: Type message to send, 'quit' to exit\n\n";
+    // Run game (raylib blocks here until window closed)
+    game();
 
-    string input;
-    bool running = true;
-
-    thread networkThread(checkForPackets);
-	thread gameThread(game);
-
-    while (running) {
-
-        // Check if user typed something
-        if (_kbhit()) { 
-            cout << "> ";
-            getline(cin, input);
-
-            if (input == "quit") {
-                packet p;
-                p.type = DISCONNECT;
-                p.playerId = myPlayerId;
-                strcpy_s(p.message, "Goodbye!");
-                sendPacket(p);
-                running = false;
-            }
-            else if (!input.empty() && myPlayerId != -1) {
-                packet p;
-                p.type = GAME_DATA;
-                p.playerId = myPlayerId;
-                strncpy_s(p.message, input.c_str(), 99);
-                sendPacket(p);
-            }
-        }
-        // positions
-		sendPosition(50, GameCalculator.getY());
-        
-        Sleep(50);
+    // Graceful disconnect
+    if (myPlayerId != -1) {
+        packet bye = {};
+        bye.type     = DISCONNECT;
+        bye.playerId = myPlayerId;
+        strcpy_s(bye.message, "Goodbye!");
+        sendPacket(bye);
     }
-	networkThread.join();
-	gameThread.join();
 
-    // Cleanup
     closesocket(clientSocket);
     WSACleanup();
     cout << "[INFO] Disconnected\n";
-
     return 0;
 }
